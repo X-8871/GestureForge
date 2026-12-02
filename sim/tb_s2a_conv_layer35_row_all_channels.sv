@@ -1,6 +1,16 @@
 `timescale 1ns/1ps
 
-module tb_s2a_conv_layer35_row15_all_channels;
+/**
+ * @brief YOLOv4-tiny Layer35（26x26x384 -> 26x26x256）参数化整行全通道闭环验证平台。
+ *
+ * 通过参数 DEFAULT_TARGET_ROW 或仿真运行时 plusargs 统一覆盖第 0~25 行：
+ *   +TARGET_ROW=<0..25>   指定验证输出行号（默认 0）
+ *   +FIXTURE_DIR=<path>   指定测试激励目录（默认 "fixture"）
+ *   +OUT_DIR=<path>       指定观测输出目录（默认 "."）
+ */
+module tb_s2a_conv_layer35_row_all_channels #(
+    parameter integer DEFAULT_TARGET_ROW = 0
+);
     localparam integer INPUT_BASE = 27706496;
     localparam integer INPUT_BYTES = 259584;
     localparam integer OUTPUT_BASE = 27966080;
@@ -10,11 +20,16 @@ module tb_s2a_conv_layer35_row15_all_channels;
     localparam integer REDUCTION = 3456;
     localparam integer NUM_POINTS = 26;
     localparam integer NUM_OUTPUTS = OUTPUT_CHANNELS * NUM_POINTS;
-    localparam integer EXPECTED_PADDING_TAPS = OUTPUT_CHANNELS * INPUT_CHANNELS * 6;
-    localparam integer EXPECTED_EDGE_PADDING = OUTPUT_CHANNELS * INPUT_CHANNELS * 3;
-    localparam integer EXPECTED_VALID_TAPS = NUM_OUTPUTS * REDUCTION - EXPECTED_PADDING_TAPS;
     localparam integer WEIGHT_ABSOLUTE_BASE = 32'h00100000 + 5010412;
     localparam integer WEIGHT_BYTES = 884736;
+
+    integer target_row;
+    integer is_boundary_row;
+    integer expected_padding_taps;
+    integer expected_edge_padding;
+    integer expected_valid_taps;
+    string fixture_dir;
+    string out_dir;
 
     logic clk = 1'b0;
     logic hard_reset = 1'b0;
@@ -252,6 +267,27 @@ module tb_s2a_conv_layer35_row15_all_channels;
     endtask
 
     initial begin
+        target_row = DEFAULT_TARGET_ROW;
+        void'($value$plusargs("TARGET_ROW=%d", target_row));
+        if ((target_row < 0) || (target_row >= NUM_POINTS))
+            $fatal(1, "TARGET_ROW 越界: %0d (允许范围 0..%0d)", target_row, NUM_POINTS - 1);
+
+        fixture_dir = "fixture";
+        void'($value$plusargs("FIXTURE_DIR=%s", fixture_dir));
+        out_dir = ".";
+        void'($value$plusargs("OUT_DIR=%s", out_dir));
+
+        /* 首行(y=0)与末行(y=25)角点各 5 个 padding tap、中间 24 像素各 3 个；内部行仅左右边缘各 3 个 */
+        is_boundary_row = ((target_row == 0) || (target_row == (NUM_POINTS - 1))) ? 1 : 0;
+        if (is_boundary_row != 0) begin
+            expected_edge_padding = OUTPUT_CHANNELS * INPUT_CHANNELS * 5;
+            expected_padding_taps = OUTPUT_CHANNELS * INPUT_CHANNELS * (2 * 5 + 24 * 3);
+        end else begin
+            expected_edge_padding = OUTPUT_CHANNELS * INPUT_CHANNELS * 3;
+            expected_padding_taps = OUTPUT_CHANNELS * INPUT_CHANNELS * 6;
+        end
+        expected_valid_taps = (NUM_OUTPUTS * REDUCTION) - expected_padding_taps;
+
         frozen_stall_sequence[0] = 0;
         frozen_stall_sequence[1] = 1;
         frozen_stall_sequence[2] = 2;
@@ -307,8 +343,8 @@ module tb_s2a_conv_layer35_row15_all_channels;
         for (initial_index = 0; initial_index < NUM_OUTPUTS; initial_index = initial_index + 1)
             output_memory[initial_index] = 8'd0;
 
-        fixture_fd = $fopen("feature_input.bin", "rb");
-        if (fixture_fd == 0) $fatal(1, "无法打开 feature_input.bin");
+        fixture_fd = $fopen({fixture_dir, "/feature_input.bin"}, "rb");
+        if (fixture_fd == 0) $fatal(1, "无法打开 %s/feature_input.bin", fixture_dir);
         for (initial_index = 0; initial_index < INPUT_BYTES; initial_index = initial_index + 1) begin
             byte_value = $fgetc(fixture_fd);
             if (byte_value < 0) $fatal(1, "feature fixture 截断");
@@ -317,8 +353,8 @@ module tb_s2a_conv_layer35_row15_all_channels;
         if ($fgetc(fixture_fd) != -1) $fatal(1, "feature fixture 长度过长");
         $fclose(fixture_fd);
 
-        fixture_fd = $fopen("layer35_weights.bin", "rb");
-        if (fixture_fd == 0) $fatal(1, "无法打开 layer35_weights.bin");
+        fixture_fd = $fopen({fixture_dir, "/layer35_weights.bin"}, "rb");
+        if (fixture_fd == 0) $fatal(1, "无法打开 %s/layer35_weights.bin", fixture_dir);
         for (initial_index = 0; initial_index < WEIGHT_BYTES; initial_index = initial_index + 1) begin
             byte_value = $fgetc(fixture_fd);
             if (byte_value < 0) $fatal(1, "layer35 weights 截断");
@@ -327,8 +363,8 @@ module tb_s2a_conv_layer35_row15_all_channels;
         if ($fgetc(fixture_fd) != -1) $fatal(1, "layer35 weights 长度过长");
         $fclose(fixture_fd);
 
-        fixture_fd = $fopen("golden.bin", "rb");
-        if (fixture_fd == 0) $fatal(1, "无法打开 golden.bin");
+        fixture_fd = $fopen({fixture_dir, "/golden.bin"}, "rb");
+        if (fixture_fd == 0) $fatal(1, "无法打开 %s/golden.bin", fixture_dir);
         for (initial_index = 0; initial_index < NUM_OUTPUTS; initial_index = initial_index + 1) begin
             byte_value = $fgetc(fixture_fd); if (byte_value < 0) $fatal(1, "raw golden 截断");
             raw_word = byte_value;
@@ -348,8 +384,8 @@ module tb_s2a_conv_layer35_row15_all_channels;
         if ($fgetc(fixture_fd) != -1) $fatal(1, "golden 长度过长");
         $fclose(fixture_fd);
 
-        vectors_fd = $fopen("vectors.txt", "r");
-        if (vectors_fd == 0) $fatal(1, "无法打开 vectors.txt");
+        vectors_fd = $fopen({fixture_dir, "/vectors.txt"}, "r");
+        if (vectors_fd == 0) $fatal(1, "无法打开 %s/vectors.txt", fixture_dir);
         for (initial_index = 0; initial_index < NUM_OUTPUTS; initial_index = initial_index + 1) begin
             current_low_index = $fscanf(vectors_fd, "%d %d %d %d %d %d %d %d",
                 vector_channel[initial_index], vector_y[initial_index], vector_x[initial_index], vector_bias[initial_index],
@@ -358,9 +394,9 @@ module tb_s2a_conv_layer35_row15_all_channels;
             if (current_low_index != 8) $fatal(1, "vectors.txt 行格式错误 index=%0d", initial_index);
             if (vector_channel[initial_index] != initial_index / NUM_POINTS)
                 $fatal(1, "向量输出通道序号不连续 index=%0d", initial_index);
-            if ((vector_y[initial_index] != 15) ||
+            if ((vector_y[initial_index] != target_row) ||
                 (vector_x[initial_index] != (initial_index % NUM_POINTS)))
-                $fatal(1, "向量不是按通道递增的 y=15 全行坐标 index=%0d", initial_index);
+                $fatal(1, "向量不是按通道递增的 y=%0d 全行坐标 index=%0d", target_row, initial_index);
         end
         $fclose(vectors_fd);
 
@@ -429,10 +465,10 @@ module tb_s2a_conv_layer35_row15_all_channels;
         for (initial_index = 0; initial_index < NUM_OUTPUTS; initial_index = initial_index + 1)
             output_memory[initial_index] = 8'd0;
 
-        raw_trace_fd = $fopen("observed_raw.bin", "wb");
-        output_trace_fd = $fopen("observed_output.bin", "wb");
+        raw_trace_fd = $fopen({out_dir, "/observed_raw.bin"}, "wb");
+        output_trace_fd = $fopen({out_dir, "/observed_output.bin"}, "wb");
         if ((raw_trace_fd == 0) || (output_trace_fd == 0))
-            $fatal(1, "无法创建 RTL 观察 trace");
+            $fatal(1, "无法在 %s 创建 RTL 观察 trace", out_dir);
         capture_enable = 1;
         for (initial_index = 0; initial_index < 3; initial_index = initial_index + 1) begin
             class_transfer_count[initial_index] = 0;
@@ -484,14 +520,14 @@ module tb_s2a_conv_layer35_row15_all_channels;
             $fatal(1, "byte lane 覆盖不完整 feature=%0x weight=%0x output=%0x",
                    feature_lane_mask, weight_lane_mask, output_lane_mask);
         if ((tap_visit_count != (NUM_OUTPUTS * REDUCTION)) ||
-            (padding_tap_count != EXPECTED_PADDING_TAPS))
+            (padding_tap_count != expected_padding_taps))
             $fatal(1, "kernel tap/padding 数错误 taps=%0d pad=%0d", tap_visit_count, padding_tap_count);
-        if ((row_edge_pad_count[0] != EXPECTED_EDGE_PADDING) ||
-            (row_edge_pad_count[1] != EXPECTED_EDGE_PADDING))
-            $fatal(1, "y=15 左右边界 padding 覆盖不符: %0d,%0d",
-                   row_edge_pad_count[0], row_edge_pad_count[1]);
-        if ((feature_read_count != EXPECTED_VALID_TAPS) ||
-            (weight_read_count != EXPECTED_VALID_TAPS))
+        if ((row_edge_pad_count[0] != expected_edge_padding) ||
+            (row_edge_pad_count[1] != expected_edge_padding))
+            $fatal(1, "y=%0d 左右边界 padding 覆盖不符: %0d,%0d",
+                   target_row, row_edge_pad_count[0], row_edge_pad_count[1]);
+        if ((feature_read_count != expected_valid_taps) ||
+            (weight_read_count != expected_valid_taps))
             $fatal(1, "feature/weight transfer 数错误 feature=%0d weight=%0d",
                    feature_read_count, weight_read_count);
         if ((class_transfer_count[0] != feature_read_count) ||
@@ -499,8 +535,8 @@ module tb_s2a_conv_layer35_row15_all_channels;
             (class_transfer_count[2] != NUM_OUTPUTS))
             $fatal(1, "冻结停顿类别 transfer 数与事务数不一致");
 
-        $display("PASS T51 outputs=%0d raw=%0d feature_reads=%0d weight_reads=%0d output_writes=%0d padding=%0d taps=%0d feature_lanes=%0d weight_lanes=%0d output_lanes=%0d error_mask=%0d fault_responses=%0d abort_cancel=%0d reset_cancel=%0d recovery=%0d request_stalls=%0d feature_transfers=%0d feature_stall_cycles=%0d feature_slot0=%0d feature_slot1=%0d feature_slot2=%0d feature_slot3=%0d feature_slot4=%0d weight_transfers=%0d weight_stall_cycles=%0d weight_slot0=%0d weight_slot1=%0d weight_slot2=%0d weight_slot3=%0d weight_slot4=%0d output_transfers=%0d output_stall_cycles=%0d output_slot0=%0d output_slot1=%0d output_slot2=%0d output_slot3=%0d output_slot4=%0d",
-            result_compare_count, raw_compare_count, feature_read_count, weight_read_count,
+        $display("PASS row=%0d outputs=%0d raw=%0d feature_reads=%0d weight_reads=%0d output_writes=%0d padding=%0d taps=%0d feature_lanes=%0d weight_lanes=%0d output_lanes=%0d error_mask=%0d fault_responses=%0d abort_cancel=%0d reset_cancel=%0d recovery=%0d request_stalls=%0d feature_transfers=%0d feature_stall_cycles=%0d feature_slot0=%0d feature_slot1=%0d feature_slot2=%0d feature_slot3=%0d feature_slot4=%0d weight_transfers=%0d weight_stall_cycles=%0d weight_slot0=%0d weight_slot1=%0d weight_slot2=%0d weight_slot3=%0d weight_slot4=%0d output_transfers=%0d output_stall_cycles=%0d output_slot0=%0d output_slot1=%0d output_slot2=%0d output_slot3=%0d output_slot4=%0d",
+            target_row, result_compare_count, raw_compare_count, feature_read_count, weight_read_count,
             output_write_count, padding_tap_count, tap_visit_count,
             feature_lane_mask, weight_lane_mask, output_lane_mask, error_code_mask,
             fault_response_count, abort_cancel_count, reset_cancel_count, recovery_count,
@@ -720,8 +756,10 @@ module tb_s2a_conv_layer35_row15_all_channels;
                 tap_visit_count = tap_visit_count + 1;
                 if (dut.u_engine.geometry_tap_is_padding) begin
                     padding_tap_count = padding_tap_count + 1;
-                    if ((output_y == 15) && (output_x == 0)) row_edge_pad_count[0] = row_edge_pad_count[0] + 1;
-                    if ((output_y == 15) && (output_x == 25)) row_edge_pad_count[1] = row_edge_pad_count[1] + 1;
+                    if ((output_y == target_row) && (output_x == 0))
+                        row_edge_pad_count[0] = row_edge_pad_count[0] + 1;
+                    if ((output_y == target_row) && (output_x == (NUM_POINTS - 1)))
+                        row_edge_pad_count[1] = row_edge_pad_count[1] + 1;
                 end
             end
 
@@ -751,7 +789,7 @@ module tb_s2a_conv_layer35_row15_all_channels;
                     result_compare_count = result_compare_count + 1;
                     recovery_count = 1;
                     if ((result_compare_count % NUM_POINTS == 0) || (result_compare_count == NUM_OUTPUTS))
-                        $display("PROGRESS T51 outputs=%0d/%0d", result_compare_count, NUM_OUTPUTS);
+                        $display("PROGRESS row=%0d outputs=%0d/%0d", target_row, result_compare_count, NUM_OUTPUTS);
                 end
             end
         end
